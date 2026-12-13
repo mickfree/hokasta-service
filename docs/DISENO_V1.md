@@ -86,7 +86,7 @@ Header opcional `X-Tenant-Id` para auditoría.
     "tipo_contribuyente": "SOCIEDAD ANONIMA CERRADA", "tipo_documento": null,
     "estado": "ACTIVO", "condicion": "HABIDO",
     "domicilio_fiscal": "JR. HUANUCO NRO. 204 ... CERRO COLORADO",
-    "direccion": "JR. HUANUCO SEMI RURAL PACHACUTEC 204",
+    "direccion": "JR. HUANUCO NRO. 204 SEMI RURAL PACHACUTEC",
     "ubigeo": "040104", "ubigeo_codigo": "040104", "ubigeo_fuente": "padron",
     "departamento": "AREQUIPA", "provincia": "AREQUIPA", "distrito": "CERRO COLORADO",
     "es_agente_retencion": false, "es_agente_percepcion": false, "es_buen_contribuyente": false,
@@ -162,11 +162,13 @@ Jobs diarios recomendados: TC SUNAT del mes corriente + rango SBS reciente en BC
 - **TTL RUC**: 24 h por defecto; el ERP decide por caso (`max_edad_horas`). Snapshot en
   el ERP del cliente + `fecha_consulta` visible en pantalla.
 - **Cache negativo**: no implementado en MVP (404 se devuelve y se loguea); fase 2 con TTL corto.
-- **Ubigeo (orden de resolución)**: 1) `padron_ruc` → ubigeo + dirección armada desde sus
-  columnas (omitiendo marcadores `-`); 2) si no está en el padrón, parseo de
-  `domicilio_fiscal` (`<dir> <DEP> - <PROV> - <DIST>`, departamento por sufijo más largo
-  contra el catálogo) → `ubigeo_fuente="domicilio"`; si no resuelve, `ubigeo=null` pero se
-  devuelven igual `direccion/departamento/provincia/distrito` parseados.
+- **Ubigeo y dirección (orden de resolución)**: el ubigeo viene de `padron_ruc`; si el RUC
+  no está en el padrón, del parseo de `domicilio_fiscal`
+  (`<dir> <DEP> - <PROV> - <DIST>`, departamento por sufijo más largo contra el catálogo)
+  → `ubigeo_fuente="domicilio"`; si no resuelve, `ubigeo=null`. La **`direccion` visible
+  siempre sale del parseo de `domicilio_fiscal`** (formato ficha SUNAT, p. ej.
+  `JR. HUANUCO NRO. 204 ...`, igual que `direccion_corta` en anexos); la dirección armada
+  desde las columnas del padrón solo se usa como fallback cuando no hay ficha.
 - **Booleanos de régimen**: primero `padron_regimen` (si hubo carga de agentes); si no,
   derivación del texto `padrones` de la ficha.
 - **Padrones masivos**: `hokasta padron sync [--solo todo|padron|anexos|agentes]` (cron

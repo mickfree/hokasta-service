@@ -170,8 +170,26 @@ func indexOf(s, sub string) int {
 	return -1
 }
 
+// resolverDireccion decide la dirección a mostrar: manda la ficha SUNAT
+// (parseo de domicilio_fiscal, formato "JR. HUANUCO NRO. 204 ..."); la dirección
+// armada desde el padrón solo se usa cuando no hay ficha/dirección parseable,
+// porque el padrón pone el número al final y pierde el "NRO.".
+func resolverDireccion(desdeFicha string, pr *store.PadronRuc) string {
+	if strings.TrimSpace(desdeFicha) != "" {
+		return desdeFicha
+	}
+	if pr == nil {
+		return ""
+	}
+	return padron.ArmarDireccion(pr.TipoVia, pr.NombreVia, pr.CodigoZona,
+		pr.TipoZona, pr.Numero, pr.Interior, pr.Lote, pr.DepartamentoInt,
+		pr.Manzana, pr.Kilometro)
+}
+
 // enriquecerData completa `data` con dirección corta, ubigeo INEI y booleanos de
 // régimen. Orden ubigeo: 1) padron_ruc, 2) parseo del domicilio fiscal.
+// Dirección: siempre del parseo de domicilio_fiscal de la ficha; el padrón solo
+// aporta el ubigeo (y la dirección armada como fallback sin ficha).
 // Booleanos: 1) padron_regimen (si hubo carga de agentes), 2) texto `padrones`.
 func (s *ContribuyenteService) enriquecerData(ctx context.Context, ruc string, data map[string]any) {
 	domicilio, _ := data["domicilio_fiscal"].(string)
@@ -190,11 +208,7 @@ func (s *ContribuyenteService) enriquecerData(ctx context.Context, ruc string, d
 		len(pr.Ubigeo) == 6 && providers.SoloDigitos(pr.Ubigeo) == pr.Ubigeo {
 		ubigeoCodigo = pr.Ubigeo
 		fuente = "padron"
-		if armada := padron.ArmarDireccion(pr.TipoVia, pr.NombreVia, pr.CodigoZona,
-			pr.TipoZona, pr.Numero, pr.Interior, pr.Lote, pr.DepartamentoInt,
-			pr.Manzana, pr.Kilometro); armada != "" {
-			direccion = armada
-		}
+		direccion = resolverDireccion(direccion, pr)
 		if s.catalogo != nil {
 			if e, ok := s.catalogo.PorCodigo(pr.Ubigeo); ok {
 				dep, prov, dist = e.Departamento, e.Provincia, e.Distrito
