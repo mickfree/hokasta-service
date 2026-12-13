@@ -1,0 +1,29 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: hokasta
+      POSTGRES_PASSWORD: hokasta_dev
+      POSTGRES_DB: hokasta_db
+    ports:
+      - "55433:5432"
+    volumes:
+      - hokasta_data_pg:/var/lib/postgresql/data
+
+  api:
+    build: .
+    depends_on:
+      - db
+    environment:
+      DATABASE_URL: postgres://hokasta:hokasta_dev@db:5432/hokasta_db
+      PROVEEDORES_RUC: sunat
+      PROVEEDORES_TC_SUNAT: sunat
+      PROVEEDORES_TC_SBS: bcrp
+      RUC_TTL_HORAS: "24"
+      REQUIRE_API_KEY: "false"
+      PORT: "8000"
+    ports:
+      - "8010:8000"
+
+volumes:
+  hokasta_data_pg:
