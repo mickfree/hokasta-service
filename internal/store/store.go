@@ -10,7 +10,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/jackc/pgx/v5/stdlib"
+
+	"hokasta-service/internal/ubigeo"
 )
 
 // convPgx convierte placeholders estilo ? a $1..$n que espera Postgres vía pgx.
@@ -44,32 +47,46 @@ func txExec(ctx context.Context, tx *sql.Tx, q string, args ...any) (sql.Result,
 	return tx.ExecContext(ctx, convPgx(q), args...)
 }
 
-type Store struct{ DB *sql.DB }
+type Store struct {
+	DB   *sql.DB
+	pool *pgxpool.Pool
+}
+
+func (s *Store) Pool() *pgxpool.Pool { return s.pool }
 
 type Contribuyente struct {
-	RUC                          string
-	RazonSocial                  sql.NullString
-	NombreComercial              sql.NullString
-	TipoContribuyente            sql.NullString
-	TipoDocumento                sql.NullString
-	Estado                       sql.NullString
-	Condicion                    sql.NullString
-	DomicilioFiscal              sql.NullString
-	UbigeoCodigo                 sql.NullString
-	FechaInscripcion             sql.NullString
-	FechaInicioActividades       sql.NullString
-	SistemaEmisionComprobante    sql.NullString
-	ActividadComercioExterior    sql.NullString
-	SistemaContabilidad          sql.NullString
-	EmisorElectronicoDesde       sql.NullString
-	AfiliadoPLEDesde             sql.NullString
-	ComprobantesPagoAutorizados  sql.NullString
-	SistemaEmisionElectronica    sql.NullString
-	ComprobantesElectronicos     sql.NullString
-	Padrones                     sql.NullString
-	RawJSON                      sql.NullString
-	ProveedorOrigen              sql.NullString
-	ConsultadoAt                 sql.NullString
+	RUC                         string
+	RazonSocial                 sql.NullString
+	NombreComercial             sql.NullString
+	TipoContribuyente           sql.NullString
+	TipoDocumento               sql.NullString
+	Estado                      sql.NullString
+	Condicion                   sql.NullString
+	DomicilioFiscal             sql.NullString
+	UbigeoCodigo                sql.NullString
+	FechaInscripcion            sql.NullString
+	FechaInicioActividades      sql.NullString
+	SistemaEmisionComprobante   sql.NullString
+	ActividadComercioExterior   sql.NullString
+	SistemaContabilidad         sql.NullString
+	EmisorElectronicoDesde      sql.NullString
+	AfiliadoPLEDesde            sql.NullString
+	ComprobantesPagoAutorizados sql.NullString
+	SistemaEmisionElectronica   sql.NullString
+	ComprobantesElectronicos    sql.NullString
+	Padrones                    sql.NullString
+	RawJSON                     sql.NullString
+	ProveedorOrigen             sql.NullString
+	ConsultadoAt                sql.NullString
+	// Campos derivados (R4): dirección corta, ubigeo INEI y semáforo de padrones.
+	Direccion           sql.NullString
+	Departamento        sql.NullString
+	Provincia           sql.NullString
+	Distrito            sql.NullString
+	UbigeoFuente        sql.NullString
+	EsAgenteRetencion   sql.NullInt64
+	EsAgentePercepcion  sql.NullInt64
+	EsBuenContribuyente sql.NullInt64
 }
 
 type Actividad struct {
@@ -80,26 +97,26 @@ type Actividad struct {
 }
 
 type TipoCambioRow struct {
-	Fecha  string
-	Moneda string
-	Compra float64
-	Venta  float64
-	Proveedor string
+	Fecha        string
+	Moneda       string
+	Compra       float64
+	Venta        float64
+	Proveedor    string
 	ConsultadoAt string
 }
 
 type ApiKey struct {
-	ID           string
-	TenantID     string
-	Nombre       string
-	KeyPrefix    string
-	KeyHash      string
-	Scopes       sql.NullString
-	Activo       int
-	ExpiraAt     sql.NullString
-	UltimoUsoAt  sql.NullString
-	RevocadoAt   sql.NullString
-	CreadoAt     sql.NullString
+	ID          string
+	TenantID    string
+	Nombre      string
+	KeyPrefix   string
+	KeyHash     string
+	Scopes      sql.NullString
+	Activo      int
+	ExpiraAt    sql.NullString
+	UltimoUsoAt sql.NullString
+	RevocadoAt  sql.NullString
+	CreadoAt    sql.NullString
 }
 
 func NuevoID() string {
@@ -118,6 +135,10 @@ func Open(databaseURL string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	pool, poolErr := pgxpool.New(context.Background(), databaseURL)
+	if poolErr != nil {
+		return nil, fmt.Errorf("pool pgx: %w", poolErr)
+	}
 	db.SetMaxOpenConns(10)
 	// Reintenta mientras la BD termina de arrancar (típico en docker compose).
 	var pingErr error
@@ -133,7 +154,7 @@ func Open(databaseURL string) (*Store, error) {
 	if pingErr != nil {
 		return nil, fmt.Errorf("sin conexión a BD tras reintentos: %w", pingErr)
 	}
-	st := &Store{DB: db}
+	st := &Store{DB: db, pool: pool}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := st.Migrate(ctx); err != nil {
@@ -184,6 +205,40 @@ var migraciones = []string{
 		creado_at TEXT)`,
 	`CREATE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash)`,
 	`CREATE INDEX IF NOT EXISTS idx_log_tenant ON consultas_log(tenant_id)`,
+	// --- R1/R2/R3/R4: ubigeo, padrones masivos y campos derivados ---
+	`CREATE TABLE IF NOT EXISTS ubigeo (
+		codigo CHAR(6) PRIMARY KEY, departamento TEXT, provincia TEXT, distrito TEXT)`,
+	`CREATE TABLE IF NOT EXISTS padron_ruc (
+		ruc TEXT PRIMARY KEY, razon_social TEXT, estado TEXT, condicion TEXT, ubigeo TEXT,
+		tipo_via TEXT, nombre_via TEXT, codigo_zona TEXT, tipo_zona TEXT, numero TEXT,
+		interior TEXT, lote TEXT, departamento_int TEXT, manzana TEXT, kilometro TEXT,
+		actualizado_at TEXT)`,
+	`CREATE TABLE IF NOT EXISTS padron_anexo (
+		ruc TEXT, ubigeo TEXT, tipo_via TEXT, nombre_via TEXT, codigo_zona TEXT,
+		tipo_zona TEXT, numero TEXT, kilometro TEXT, interior TEXT, lote TEXT,
+		departamento_int TEXT, manzana TEXT, actualizado_at TEXT)`,
+	`CREATE INDEX IF NOT EXISTS idx_padron_anexo_ruc ON padron_anexo(ruc)`,
+	`CREATE TABLE IF NOT EXISTS padron_regimen (
+		ruc TEXT NOT NULL, regimen TEXT NOT NULL, desde TEXT, resolucion TEXT,
+		PRIMARY KEY (ruc, regimen))`,
+	`CREATE TABLE IF NOT EXISTS padron_meta (
+		clave TEXT PRIMARY KEY, valor TEXT, actualizado_at TEXT)`,
+	`CREATE TABLE IF NOT EXISTS dni_cache (
+		dni TEXT PRIMARY KEY, nombre_completo TEXT, nombres TEXT,
+		apellido_paterno TEXT, apellido_materno TEXT, proveedor TEXT, consultado_at TEXT)`,
+	`ALTER TABLE contribuyentes ADD COLUMN IF NOT EXISTS direccion TEXT`,
+	`ALTER TABLE contribuyentes ADD COLUMN IF NOT EXISTS departamento TEXT`,
+	`ALTER TABLE contribuyentes ADD COLUMN IF NOT EXISTS provincia TEXT`,
+	`ALTER TABLE contribuyentes ADD COLUMN IF NOT EXISTS distrito TEXT`,
+	`ALTER TABLE contribuyentes ADD COLUMN IF NOT EXISTS ubigeo_fuente TEXT`,
+	`ALTER TABLE contribuyentes ADD COLUMN IF NOT EXISTS es_agente_retencion INTEGER`,
+	`ALTER TABLE contribuyentes ADD COLUMN IF NOT EXISTS es_agente_percepcion INTEGER`,
+	`ALTER TABLE contribuyentes ADD COLUMN IF NOT EXISTS es_buen_contribuyente INTEGER`,
+	`ALTER TABLE establecimientos_anexos ADD COLUMN IF NOT EXISTS direccion_corta TEXT`,
+	`ALTER TABLE establecimientos_anexos ADD COLUMN IF NOT EXISTS ubigeo TEXT`,
+	`ALTER TABLE establecimientos_anexos ADD COLUMN IF NOT EXISTS departamento TEXT`,
+	`ALTER TABLE establecimientos_anexos ADD COLUMN IF NOT EXISTS provincia TEXT`,
+	`ALTER TABLE establecimientos_anexos ADD COLUMN IF NOT EXISTS distrito TEXT`,
 }
 
 func (s *Store) Migrate(ctx context.Context) error {
@@ -192,7 +247,35 @@ func (s *Store) Migrate(ctx context.Context) error {
 			return fmt.Errorf("migración: %w (%s)", err, q[:40])
 		}
 	}
-	return nil
+	return s.seedUbigeo(ctx)
+}
+
+// seedUbigeo puebla la tabla ubigeo desde el CSV embebido (solo si está vacía).
+func (s *Store) seedUbigeo(ctx context.Context) error {
+	var n int
+	if err := s.queryRow(ctx, `SELECT COUNT(*) FROM ubigeo`).Scan(&n); err != nil {
+		return fmt.Errorf("conteo ubigeo: %w", err)
+	}
+	if n > 0 {
+		return nil
+	}
+	cat, err := ubigeo.Load()
+	if err != nil {
+		return err
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, e := range cat.Entries() {
+		if _, err := txExec(ctx, tx, `INSERT INTO ubigeo(codigo, departamento, provincia, distrito)
+			VALUES (?, ?, ?, ?) ON CONFLICT(codigo) DO NOTHING`,
+			e.Codigo, e.Departamento, e.Provincia, e.Distrito); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func ns(v *string) sql.NullString {
@@ -208,7 +291,9 @@ func (s *Store) GetContribuyente(ctx context.Context, ruc string) (*Contribuyent
 		fecha_inscripcion, fecha_inicio_actividades, sistema_emision_comprobante,
 		actividad_comercio_exterior, sistema_contabilidad, emisor_electronico_desde,
 		afiliado_ple_desde, comprobantes_pago_autorizados, sistema_emision_electronica,
-		comprobantes_electronicos, padrones, raw_json, proveedor_origen, consultado_at
+		comprobantes_electronicos, padrones, raw_json, proveedor_origen, consultado_at,
+		direccion, departamento, provincia, distrito, ubigeo_fuente,
+		es_agente_retencion, es_agente_percepcion, es_buen_contribuyente
 		FROM contribuyentes WHERE ruc = ?`, ruc)
 	c := &Contribuyente{}
 	err := row.Scan(&c.RUC, &c.RazonSocial, &c.NombreComercial, &c.TipoContribuyente,
@@ -216,7 +301,9 @@ func (s *Store) GetContribuyente(ctx context.Context, ruc string) (*Contribuyent
 		&c.FechaInscripcion, &c.FechaInicioActividades, &c.SistemaEmisionComprobante,
 		&c.ActividadComercioExterior, &c.SistemaContabilidad, &c.EmisorElectronicoDesde,
 		&c.AfiliadoPLEDesde, &c.ComprobantesPagoAutorizados, &c.SistemaEmisionElectronica,
-		&c.ComprobantesElectronicos, &c.Padrones, &c.RawJSON, &c.ProveedorOrigen, &c.ConsultadoAt)
+		&c.ComprobantesElectronicos, &c.Padrones, &c.RawJSON, &c.ProveedorOrigen, &c.ConsultadoAt,
+		&c.Direccion, &c.Departamento, &c.Provincia, &c.Distrito, &c.UbigeoFuente,
+		&c.EsAgenteRetencion, &c.EsAgentePercepcion, &c.EsBuenContribuyente)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -260,8 +347,10 @@ func (s *Store) UpsertContribuyente(ctx context.Context, c *Contribuyente, acts 
 		sistema_emision_comprobante, actividad_comercio_exterior, sistema_contabilidad,
 		emisor_electronico_desde, afiliado_ple_desde, comprobantes_pago_autorizados,
 		sistema_emision_electronica, comprobantes_electronicos, padrones, raw_json,
-		proveedor_origen, consultado_at, actualizado_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		proveedor_origen, consultado_at, actualizado_at,
+		direccion, departamento, provincia, distrito, ubigeo_fuente,
+		es_agente_retencion, es_agente_percepcion, es_buen_contribuyente)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(ruc) DO UPDATE SET razon_social=excluded.razon_social,
 		nombre_comercial=excluded.nombre_comercial, tipo_contribuyente=excluded.tipo_contribuyente,
 		tipo_documento=excluded.tipo_documento, estado=excluded.estado, condicion=excluded.condicion,
@@ -276,13 +365,21 @@ func (s *Store) UpsertContribuyente(ctx context.Context, c *Contribuyente, acts 
 		sistema_emision_electronica=excluded.sistema_emision_electronica,
 		comprobantes_electronicos=excluded.comprobantes_electronicos, padrones=excluded.padrones,
 		raw_json=excluded.raw_json, proveedor_origen=excluded.proveedor_origen,
-		consultado_at=excluded.consultado_at, actualizado_at=excluded.actualizado_at`,
+		consultado_at=excluded.consultado_at, actualizado_at=excluded.actualizado_at,
+		direccion=excluded.direccion, departamento=excluded.departamento,
+		provincia=excluded.provincia, distrito=excluded.distrito,
+		ubigeo_fuente=excluded.ubigeo_fuente,
+		es_agente_retencion=excluded.es_agente_retencion,
+		es_agente_percepcion=excluded.es_agente_percepcion,
+		es_buen_contribuyente=excluded.es_buen_contribuyente`,
 		c.RUC, c.RazonSocial, c.NombreComercial, c.TipoContribuyente, c.TipoDocumento,
 		c.Estado, c.Condicion, c.DomicilioFiscal, c.UbigeoCodigo, c.FechaInscripcion,
 		c.FechaInicioActividades, c.SistemaEmisionComprobante, c.ActividadComercioExterior,
 		c.SistemaContabilidad, c.EmisorElectronicoDesde, c.AfiliadoPLEDesde,
 		c.ComprobantesPagoAutorizados, c.SistemaEmisionElectronica, c.ComprobantesElectronicos,
-		c.Padrones, c.RawJSON, c.ProveedorOrigen, now, now); err != nil {
+		c.Padrones, c.RawJSON, c.ProveedorOrigen, now, now,
+		c.Direccion, c.Departamento, c.Provincia, c.Distrito, c.UbigeoFuente,
+		c.EsAgenteRetencion, c.EsAgentePercepcion, c.EsBuenContribuyente); err != nil {
 		return err
 	}
 	if _, err := txExec(ctx, tx, `DELETE FROM contribuyente_actividades WHERE ruc = ?`, c.RUC); err != nil {
@@ -365,9 +462,12 @@ func (s *Store) ReplaceAnexos(ctx context.Context, ruc string, anexos []map[stri
 	now := time.Now().UTC().Format(time.RFC3339)
 	for _, a := range anexos {
 		if _, err := txExec(ctx, tx, `INSERT INTO establecimientos_anexos
-			(id, ruc, codigo, tipo, direccion, actividad_economica, consultado_at)
-			VALUES (?,?,?,?,?,?,?)`, NuevoID(), ruc, strOrNil(a["codigo"]), strOrNil(a["tipo"]),
-			strOrNil(a["direccion"]), strOrNil(a["actividad_economica"]), now); err != nil {
+			(id, ruc, codigo, tipo, direccion, actividad_economica, consultado_at,
+			 direccion_corta, ubigeo, departamento, provincia, distrito)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, NuevoID(), ruc, strOrNil(a["codigo"]), strOrNil(a["tipo"]),
+			strOrNil(a["direccion"]), strOrNil(a["actividad_economica"]), now,
+			strOrNil(a["direccion_corta"]), strOrNil(a["ubigeo"]), strOrNil(a["departamento"]),
+			strOrNil(a["provincia"]), strOrNil(a["distrito"])); err != nil {
 			return err
 		}
 	}
@@ -566,4 +666,159 @@ func (s *Store) Log(ctx context.Context, tenantID, dominio, clave, proveedor,
 		VALUES (?,?,?,?,?,?,?,?,?,?,?)`, NuevoID(), tenantID, dominio, clave, proveedor,
 		operacion, origen, resultado, duracionMs, detalle,
 		time.Now().UTC().Format(time.RFC3339))
+}
+
+// ---------- Padrones masivos (R2/R3) y cache DNI (R6) ----------
+
+type PadronRuc struct {
+	RUC, RazonSocial, Estado, Condicion, Ubigeo string
+	TipoVia, NombreVia, CodigoZona, TipoZona    string
+	Numero, Interior, Lote, DepartamentoInt     string
+	Manzana, Kilometro, ActualizadoAt           string
+}
+
+func (s *Store) GetPadronRuc(ctx context.Context, ruc string) (*PadronRuc, error) {
+	row := s.queryRow(ctx, `SELECT ruc, razon_social, estado, condicion, ubigeo,
+		tipo_via, nombre_via, codigo_zona, tipo_zona, numero, interior, lote,
+		departamento_int, manzana, kilometro, actualizado_at
+		FROM padron_ruc WHERE ruc = ?`, ruc)
+	var vals [16]sql.NullString
+	ptrs := make([]any, 16)
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
+	if err := row.Scan(ptrs...); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	v := func(i int) string { return vals[i].String }
+	return &PadronRuc{
+		RUC: v(0), RazonSocial: v(1), Estado: v(2), Condicion: v(3), Ubigeo: v(4),
+		TipoVia: v(5), NombreVia: v(6), CodigoZona: v(7), TipoZona: v(8), Numero: v(9),
+		Interior: v(10), Lote: v(11), DepartamentoInt: v(12), Manzana: v(13),
+		Kilometro: v(14), ActualizadoAt: v(15),
+	}, nil
+}
+
+type PadronAnexo struct {
+	RUC             string
+	Ubigeo          string
+	TipoVia         string
+	NombreVia       string
+	CodigoZona      string
+	TipoZona        string
+	Numero          string
+	Kilometro       string
+	Interior        string
+	Lote            string
+	DepartamentoInt string
+	Manzana         string
+}
+
+func (s *Store) GetPadronAnexos(ctx context.Context, ruc string) ([]PadronAnexo, error) {
+	rows, err := s.query(ctx, `SELECT ruc, ubigeo, tipo_via, nombre_via, codigo_zona,
+		tipo_zona, numero, kilometro, interior, lote, departamento_int, manzana
+		FROM padron_anexo WHERE ruc = ?`, ruc)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PadronAnexo
+	for rows.Next() {
+		var vals [12]sql.NullString
+		ptrs := make([]any, 12)
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			return nil, err
+		}
+		v := func(i int) string { return vals[i].String }
+		out = append(out, PadronAnexo{
+			RUC: v(0), Ubigeo: v(1), TipoVia: v(2), NombreVia: v(3), CodigoZona: v(4),
+			TipoZona: v(5), Numero: v(6), Kilometro: v(7), Interior: v(8), Lote: v(9),
+			DepartamentoInt: v(10), Manzana: v(11)})
+	}
+	return out, rows.Err()
+}
+
+// GetRegimenes devuelve los regimenes vigentes del RUC según padron_regimen.
+func (s *Store) GetRegimenes(ctx context.Context, ruc string) (map[string]bool, error) {
+	rows, err := s.query(ctx, `SELECT regimen FROM padron_regimen WHERE ruc = ?`, ruc)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var reg string
+		if err := rows.Scan(&reg); err != nil {
+			return nil, err
+		}
+		out[reg] = true
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SetPadronMeta(ctx context.Context, clave, valor string) error {
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, err := s.exec(ctx, `INSERT INTO padron_meta(clave, valor, actualizado_at)
+		VALUES (?, ?, ?) ON CONFLICT(clave) DO UPDATE SET valor = excluded.valor,
+		actualizado_at = excluded.actualizado_at`, clave, valor, now)
+	return err
+}
+
+func (s *Store) GetPadronMeta(ctx context.Context, clave string) (string, bool, error) {
+	var valor string
+	err := s.queryRow(ctx, `SELECT valor FROM padron_meta WHERE clave = ?`, clave).Scan(&valor)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	return valor, err == nil, err
+}
+
+type DniCache struct {
+	DNI             string
+	NombreCompleto  string
+	Nombres         string
+	ApellidoPaterno string
+	ApellidoMaterno string
+	Proveedor       string
+	ConsultadoAt    string
+}
+
+func (s *Store) GetDNICache(ctx context.Context, dni string) (*DniCache, error) {
+	row := s.queryRow(ctx, `SELECT dni, nombre_completo, nombres, apellido_paterno,
+		apellido_materno, proveedor, consultado_at FROM dni_cache WHERE dni = ?`, dni)
+	var vals [7]sql.NullString
+	ptrs := make([]any, 7)
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
+	if err := row.Scan(ptrs...); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	v := func(i int) string { return vals[i].String }
+	return &DniCache{DNI: v(0), NombreCompleto: v(1), Nombres: v(2),
+		ApellidoPaterno: v(3), ApellidoMaterno: v(4), Proveedor: v(5),
+		ConsultadoAt: v(6)}, nil
+}
+
+func (s *Store) UpsertDNICache(ctx context.Context, d *DniCache) error {
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, err := s.exec(ctx, `INSERT INTO dni_cache(dni, nombre_completo, nombres,
+		apellido_paterno, apellido_materno, proveedor, consultado_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(dni) DO UPDATE SET nombre_completo = excluded.nombre_completo,
+		nombres = excluded.nombres, apellido_paterno = excluded.apellido_paterno,
+		apellido_materno = excluded.apellido_materno, proveedor = excluded.proveedor,
+		consultado_at = excluded.consultado_at`,
+		d.DNI, d.NombreCompleto, d.Nombres, d.ApellidoPaterno, d.ApellidoMaterno,
+		d.Proveedor, now)
+	return err
 }

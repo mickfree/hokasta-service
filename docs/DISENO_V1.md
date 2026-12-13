@@ -65,6 +65,7 @@ Capacidades y cadenas por defecto (env):
 | `contribuyente` + `documento` + `extras` | `sunat` | Scraping `cl-ti-itmrconsruc` (+ token falso 52 chars) |
 | `tc_sunat` | `sunat` | JSON `cl-at-ittipcam/.../listarTipoCambio` (mes 0-based) |
 | `tc_sbs` | `bcrp` | API JSON BCRPData series `PD04639PD/PD04640PD` |
+| `dni` | `decolecta` (opcional, `PROVEEDORES_DNI=decolecta` + `DECOLECTA_TOKEN`) | API RENIEC de Decolecta (`api.decolecta.com/v1/reniec/dni`) |
 
 ## 3. Contrato de endpoints (v1)
 
@@ -85,6 +86,10 @@ Header opcional `X-Tenant-Id` para auditoría.
     "tipo_contribuyente": "SOCIEDAD ANONIMA CERRADA", "tipo_documento": null,
     "estado": "ACTIVO", "condicion": "HABIDO",
     "domicilio_fiscal": "JR. HUANUCO NRO. 204 ... CERRO COLORADO",
+    "direccion": "JR. HUANUCO SEMI RURAL PACHACUTEC 204",
+    "ubigeo": "040104", "ubigeo_codigo": "040104", "ubigeo_fuente": "padron",
+    "departamento": "AREQUIPA", "provincia": "AREQUIPA", "distrito": "CERRO COLORADO",
+    "es_agente_retencion": false, "es_agente_percepcion": false, "es_buen_contribuyente": false,
     "fecha_inscripcion": "2000-02-02", "fecha_inicio_actividades": "2000-02-02",
     "actividades_economicas": [
       {"tipo": "Principal", "codigo": "7120", "descripcion": "ENSAYOS Y ANÁLISIS TÉCNICOS"}],
@@ -99,13 +104,20 @@ Errores: `400 RUC_INVALIDO` (formato/dígito verificador, validado en local sin 
 `404 NO_ENCONTRADO`, `502 PROVEEDOR_NO_DISPONIBLE` (solo si no hay cache stale).
 
 ### `GET /v1/dni/{dni}`
-Devuelve los RUC vinculados (nombre, ubicación, estado). `404 SIN_RUC_VINCULADO` si la
-persona no tiene RUC. No se cachea en el MVP (se registra en `consultas_log`).
+Compone SUNAT (`contribuyentes` vinculados: RUC, nombre, ubicación, estado) + RENIEC vía
+proveedor `dni` (Decolecta si `PROVEEDORES_DNI=decolecta` y hay `DECOLECTA_TOKEN`):
+`nombre_completo`, `nombres`, `apellido_paterno`, `apellido_materno` se agregan a `data`.
+Los nombres de RENIEC se cachean en `dni_cache` por 180 días (el token solo vive en el
+servidor). Si RENIEC no está configurado o falla, responde igual con lo de SUNAT y
+`nombre_completo` = nombre del contribuyente vinculado (o `null`). `404 NO_ENCONTRADO`
+solo si el DNI no existe en ninguna fuente.
 
 ### `GET /v1/ruc/{ruc}/full`
 Ficha normal (misma lógica cache-first que `GET /v1/ruc/{ruc}`) más la sección
 `establecimientos_anexos: {"establecimientos": [...]}` dentro de `data`. Es la versión
 liviana para el ERP: solo 1 llamada extra a SUNAT (`getLocAnex`), contra las 10 de `/extras`.
+Cada anexo agrega `direccion_corta`, `ubigeo`, `departamento`, `provincia` y `distrito`
+(resueltos desde `padron_anexo` por similitud de dirección, o por parseo del domicilio).
 Si la sección anexos falla, `data` igual responde con `"establecimientos": []` y un campo
 `"error"` dentro de la sección. Los anexos parseados se persisten en `establecimientos_anexos`.
 
@@ -130,10 +142,16 @@ Jobs diarios recomendados: TC SUNAT del mes corriente + rango SBS reciente en BC
 
 | Tabla | Clave | Contenido |
 |---|---|---|
-| `contribuyentes` | PK `ruc` | Ficha normalizada + listas JSON + `raw_json`, `proveedor_origen`, `consultado_at` |
+| `contribuyentes` | PK `ruc` | Ficha normalizada + listas JSON + derivados (`direccion`, `ubigeo*`, `departamento/provincia/distrito`, booleanos de régimen) + `raw_json`, `proveedor_origen`, `consultado_at` |
+| `ubigeo` | PK `codigo` CHAR(6) | Catálogo INEI embebido en el binario (~1892 distritos), sembrado al boot |
+| `padron_ruc` | PK `ruc` | Padrón reducido SUNAT (ubigeo y dirección descompuesta por RUC) |
+| `padron_anexo` | — (índice ruc) | Padrón de locales anexos (ubigeo + dirección descompuesta, sin código de establecimiento) |
+| `padron_regimen` | PK(ruc, regimen) | Agentes de retención/percepción y buenos contribuyentes (`desde`, `resolucion`) |
+| `padron_meta` | PK `clave` | Fecha de la última carga exitosa por dataset |
+| `dni_cache` | PK `dni` | Nombres RENIEC cacheados (TTL 180 días) por proveedor |
 | `contribuyente_actividades` | UK(ruc,tipo,código) | CIIU principal/secundarias parseadas |
 | `representantes_legales` | FK ruc | Documento, nombre, cargo, desde (se llena con extras) |
-| `establecimientos_anexos` | FK ruc | Código, tipo, dirección, actividad (extras) |
+| `establecimientos_anexos` | FK ruc | Código, tipo, dirección (+ corta/ubigeo/dep/prov/dist enriquecidos) |
 | `trabajadores_periodos` | UK(ruc,periodo) | Últimos 12 períodos PLAME (extras) |
 | `tipos_cambio_sunat` | UK(fecha_publicacion,moneda) | Calendario SUNAT (compra/venta) |
 | `tipos_cambio_sbs` | UK(fecha_cierre,moneda) | Cierre SBS vía BCRP (compra/venta) |
@@ -144,6 +162,16 @@ Jobs diarios recomendados: TC SUNAT del mes corriente + rango SBS reciente en BC
 - **TTL RUC**: 24 h por defecto; el ERP decide por caso (`max_edad_horas`). Snapshot en
   el ERP del cliente + `fecha_consulta` visible en pantalla.
 - **Cache negativo**: no implementado en MVP (404 se devuelve y se loguea); fase 2 con TTL corto.
+- **Ubigeo (orden de resolución)**: 1) `padron_ruc` → ubigeo + dirección armada desde sus
+  columnas (omitiendo marcadores `-`); 2) si no está en el padrón, parseo de
+  `domicilio_fiscal` (`<dir> <DEP> - <PROV> - <DIST>`, departamento por sufijo más largo
+  contra el catálogo) → `ubigeo_fuente="domicilio"`; si no resuelve, `ubigeo=null` pero se
+  devuelven igual `direccion/departamento/provincia/distrito` parseados.
+- **Booleanos de régimen**: primero `padron_regimen` (si hubo carga de agentes); si no,
+  derivación del texto `padrones` de la ficha.
+- **Padrones masivos**: `hokasta padron sync [--solo todo|padron|anexos|agentes]` (cron
+  diario recomendado). Descarga streaming, `COPY` a tabla temporal y swap atómico:
+  si falla a medias, la tabla vigente queda intacta. Última carga en `padron_meta`.
 - **Validación local primero**: dígito verificador RUC y formato DNI antes de tocar red/BD.
 - **Rate SUNAT**: el worker respeta 1–2 s entre requests por IP del servicio (centralizado).
 - **Seguridad MVP**: API key `hk_...` por tenant con scopes (ver §6); `X-Tenant-Id`

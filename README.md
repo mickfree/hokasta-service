@@ -18,11 +18,11 @@ Errores: `{"error": {"codigo": "...", "mensaje": "..."}}`
 |---|---|
 | `GET /health` | Estado del servicio (sin auth) |
 | `GET /v1/proveedores` | Proveedores registrados y cadenas activas por capacidad |
-| `GET /v1/ruc/{ruc}` | Ficha RUC cache-first (Postgres → SUNAT si falta/venció). Query: `refresh=true`, `max_edad_horas=N` |
+| `GET /v1/ruc/{ruc}` | Ficha RUC cache-first (Postgres → SUNAT si falta/venció), con `direccion`, `ubigeo` INEI, `departamento/provincia/distrito`, `ubigeo_fuente` y `es_agente_retencion/percepcion`, `es_buen_contribuyente`. Query: `refresh=true`, `max_edad_horas=N` |
 | `POST /v1/ruc/{ruc}/refresh` | Fuerza reconsulta al proveedor y actualiza la BD |
-| `GET /v1/ruc/{ruc}/full` | Ficha normal + `establecimientos_anexos` (versión liviana de extras: 1 llamada extra a SUNAT) |
+| `GET /v1/ruc/{ruc}/full` | Ficha normal + `establecimientos_anexos` con `direccion_corta` y ubigeo por anexo (versión liviana de extras: 1 llamada extra a SUNAT) |
 | `GET /v1/ruc/{ruc}/extras` | Los 10 extras de la ficha bajo demanda: info. histórica, deuda coactiva, omisiones, trabajadores (12 períodos), actas probatorias, facturas físicas, Reactiva Perú, garantía COVID-19, representantes legales y establecimientos anexos |
-| `GET /v1/dni/{dni}` | RUCs vinculados a un DNI **solo si la persona tiene RUC** en SUNAT (sin RENIEC) |
+| `GET /v1/dni/{dni}` | RUCs vinculados en SUNAT + nombres RENIEC (`nombre_completo`, `nombres`, apellidos) vía proveedor Decolecta si está configurado (`PROVEEDORES_DNI=decolecta` + `DECOLECTA_TOKEN`); sin RENIEC, `nombre_completo` sale del contribuyente vinculado |
 | `GET /v1/tc/sunat/{fecha}` | Tipo de cambio USD SUNAT (compra/venta) publicado en esa fecha (`YYYY-MM-DD`) |
 | `GET /v1/tc/sbs/{fecha}` | Tipo de cambio USD SBS — promedio ponderado, cierre de esa fecha (vía API BCRP) |
 | `POST /v1/tc/sunat/refresh?anio=2026&mes=12` | Backfill del mes SUNAT completo a la BD (`mes` 1–12) |
@@ -40,6 +40,24 @@ curl http://localhost:8010/v1/dni/29641751
 curl http://localhost:8010/v1/tc/sunat/2026-12-08
 curl http://localhost:8010/v1/tc/sbs/2026-12-04
 ```
+
+## Padrones masivos (ubigeo + regímenes) — cron diario
+
+Alimenta `padron_ruc` (ubigeo por RUC), `padron_anexo` (ubigeo de locales) y
+`padron_regimen` (agentes de retención/percepción + buenos contribuyentes).
+Descarga streaming + `COPY` a tabla temporal con swap atómico: si falla, la
+tabla vigente no se pierde.
+
+```bash
+DATABASE_URL=postgres://hokasta:hokasta_dev@localhost:55433/hokasta_db \
+  ./hokasta padron sync                       # todo: padrón + anexos + agentes
+./hokasta padron sync --solo=agentes          # solo regímenes
+docker compose exec api /hokasta padron sync  # dentro del contenedor
+```
+
+El ubigeo se resuelve primero desde el padrón (`ubigeo_fuente="padron"`) y, si el
+RUC no está, parseando el domicilio fiscal contra el catálogo INEI embebido
+(`ubigeo_fuente="domicilio"`).
 
 ## API keys (`hk_...`, estilo Decolecta) — desde el binario ya buildeado
 
@@ -86,6 +104,8 @@ Requiere un Postgres accesible vía `DATABASE_URL`:
 ```bash
 go build -o hokasta ./cmd/hokasta
 export DATABASE_URL=postgres://hokasta:hokasta_dev@localhost:55433/hokasta_db
+# Opcional — RENIEC para /v1/dni (el token solo vive en este proceso):
+# export PROVEEDORES_DNI=decolecta DECOLECTA_TOKEN=...
 ./hokasta serve --addr :8010
 ```
 

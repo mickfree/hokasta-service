@@ -41,6 +41,13 @@ type ProveedorContribuyente interface {
 	ObtenerExtras(ctx context.Context, ruc, razonSocial string) (*ProviderData, error)
 }
 
+// ProveedorDNI es la capacidad de identidad por DNI (ej. RENIEC vía Decolecta).
+type ProveedorDNI interface {
+	Nombre() string
+	Capacidades() []string
+	ConsultarDNI(ctx context.Context, dni string) (*ProviderData, error)
+}
+
 type ProveedorTipoCambio interface {
 	Nombre() string
 	Capacidades() []string

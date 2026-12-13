@@ -15,6 +15,9 @@ type Config struct {
 	ProveedoresRUC     string
 	ProveedoresTCSunat string
 	ProveedoresTCSBS   string
+	ProveedoresDNI     string
+	DecolectaToken     string
+	DecolectaBaseURL   string
 	SunatRUCBase       string
 	SunatTCBase        string
 	BCRPBase           string
@@ -48,6 +51,9 @@ func Load() *Config {
 		ProveedoresRUC:     getenv("PROVEEDORES_RUC", "sunat"),
 		ProveedoresTCSunat: getenv("PROVEEDORES_TC_SUNAT", "sunat"),
 		ProveedoresTCSBS:   getenv("PROVEEDORES_TC_SBS", "bcrp"),
+		ProveedoresDNI:     getenv("PROVEEDORES_DNI", ""),
+		DecolectaToken:     os.Getenv("DECOLECTA_TOKEN"),
+		DecolectaBaseURL:   getenv("DECOLECTA_BASE_URL", "https://api.decolecta.com/v1/reniec/dni"),
 		SunatRUCBase:       getenv("SUNAT_RUC_BASE", "https://e-consultaruc.sunat.gob.pe/cl-ti-itmrconsruc/"),
 		SunatTCBase:        getenv("SUNAT_TC_BASE", "https://e-consulta.sunat.gob.pe/cl-at-ittipcam/"),
 		BCRPBase:           getenv("BCRP_BASE", "https://estadisticas.bcrp.gob.pe/estadisticas/series/api"),

@@ -21,12 +21,12 @@ type ctxKey string
 const tenantCtxKey ctxKey = "tenant_id"
 
 type Server struct {
-	cfg   *config.Config
-	st    *store.Store
-	reg   *providers.Registry
-	ruc   *services.ContribuyenteService
-	tc    *services.TCService
-	mux   *http.ServeMux
+	cfg *config.Config
+	st  *store.Store
+	reg *providers.Registry
+	ruc *services.ContribuyenteService
+	tc  *services.TCService
+	mux *http.ServeMux
 }
 
 func New(cfg *config.Config, st *store.Store, reg *providers.Registry) *Server {
@@ -189,7 +189,7 @@ func (s *Server) refreshRUC(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getDNI(w http.ResponseWriter, r *http.Request) {
 	data, meta, err := s.ruc.BuscarDNI(r.Context(), r.PathValue("dni"), tenantDe(r))
 	if err != nil {
-		s.mapError(w, err, "SIN_RUC_VINCULADO")
+		s.mapError(w, err, "NO_ENCONTRADO")
 		return
 	}
 	writeJSON(w, 200, map[string]any{"data": data, "meta": meta})

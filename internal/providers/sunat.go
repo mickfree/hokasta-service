@@ -32,17 +32,19 @@ var extrasAcciones = []struct{ Accion, Clave string }{
 }
 
 type SunatProveedor struct {
-	Base     string
-	TCBase   string
-	Timeout  time.Duration
+	Base    string
+	TCBase  string
+	Timeout time.Duration
 }
 
 func NewSunat(base, tcBase string, timeout time.Duration) *SunatProveedor {
 	return &SunatProveedor{Base: base, TCBase: tcBase, Timeout: timeout}
 }
 
-func (p *SunatProveedor) Nombre() string                 { return "sunat" }
-func (p *SunatProveedor) Capacidades() []string          { return []string{"contribuyente", "documento", "extras", "tc_sunat"} }
+func (p *SunatProveedor) Nombre() string { return "sunat" }
+func (p *SunatProveedor) Capacidades() []string {
+	return []string{"contribuyente", "documento", "extras", "tc_sunat"}
+}
 
 func (p *SunatProveedor) cliente() (*http.Client, error) {
 	jar, err := cookiejar.New(nil)
