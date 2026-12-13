@@ -102,6 +102,13 @@ Errores: `400 RUC_INVALIDO` (formato/dígito verificador, validado en local sin 
 Devuelve los RUC vinculados (nombre, ubicación, estado). `404 SIN_RUC_VINCULADO` si la
 persona no tiene RUC. No se cachea en el MVP (se registra en `consultas_log`).
 
+### `GET /v1/ruc/{ruc}/full`
+Ficha normal (misma lógica cache-first que `GET /v1/ruc/{ruc}`) más la sección
+`establecimientos_anexos: {"establecimientos": [...]}` dentro de `data`. Es la versión
+liviana para el ERP: solo 1 llamada extra a SUNAT (`getLocAnex`), contra las 10 de `/extras`.
+Si la sección anexos falla, `data` igual responde con `"establecimientos": []` y un campo
+`"error"` dentro de la sección. Los anexos parseados se persisten en `establecimientos_anexos`.
+
 ### `GET /v1/ruc/{ruc}/extras`
 Los 10 `accion` de la ficha bajo demanda (11 requests a SUNAT en total): información
 histórica, deuda coactiva, omisiones, trabajadores (12 períodos), actas probatorias,

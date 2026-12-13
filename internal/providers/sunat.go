@@ -414,6 +414,24 @@ func (p *SunatProveedor) seccionExtra(clave string, doc *goquery.Document) map[s
 	return map[string]any{"texto": textoResultado(doc), "tablas": tabs}
 }
 
+// ObtenerAnexos trae solo establecimientos anexos (getLocAnex) sin pedir las demás secciones.
+func (p *SunatProveedor) ObtenerAnexos(ctx context.Context, ruc, razonSocial string) (*ProviderData, error) {
+	c, err := p.sesion(ctx, p.Base+"FrameCriterioBusquedaWeb.jsp")
+	if err != nil {
+		return nil, err
+	}
+	par := url.Values{}
+	par.Set("nroRuc", ruc)
+	par.Set("desRuc", razonSocial)
+	doc, err := p.postRUC(ctx, c, "getLocAnex", par, "jcrS00Alias")
+	if err != nil {
+		return nil, err
+	}
+	seccion := p.seccionExtra("establecimientos_anexos", doc)
+	data := map[string]any{"establecimientos_anexos": seccion}
+	return &ProviderData{Data: data, Raw: data, Proveedor: p.Nombre()}, nil
+}
+
 func (p *SunatProveedor) ObtenerExtras(ctx context.Context, ruc, razonSocial string) (*ProviderData, error) {
 	c, err := p.sesion(ctx, p.Base+"FrameCriterioBusquedaWeb.jsp")
 	if err != nil {

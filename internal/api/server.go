@@ -41,6 +41,7 @@ func New(cfg *config.Config, st *store.Store, reg *providers.Registry) *Server {
 	s.mux.HandleFunc("GET /v1/ruc/{ruc}", s.getRUC)
 	s.mux.HandleFunc("POST /v1/ruc/{ruc}/refresh", s.refreshRUC)
 	s.mux.HandleFunc("GET /v1/ruc/{ruc}/extras", s.getExtras)
+	s.mux.HandleFunc("GET /v1/ruc/{ruc}/full", s.getFull)
 	s.mux.HandleFunc("GET /v1/dni/{dni}", s.getDNI)
 	s.mux.HandleFunc("GET /v1/tc/sunat/{fecha}", s.getTCSunat)
 	s.mux.HandleFunc("GET /v1/tc/sbs/{fecha}", s.getTCSBS)
@@ -154,6 +155,21 @@ func (s *Server) getRUC(w http.ResponseWriter, r *http.Request) {
 	}
 	forzar := r.URL.Query().Get("refresh") == "true"
 	data, meta, err := s.ruc.Obtener(r.Context(), r.PathValue("ruc"), tenantDe(r), maxEdad, forzar)
+	if err != nil {
+		s.mapError(w, err, "NO_ENCONTRADO")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"data": data, "meta": meta})
+}
+
+func (s *Server) getFull(w http.ResponseWriter, r *http.Request) {
+	maxEdad, errq := parseMaxEdad(r)
+	if errq != nil {
+		writeError(w, 400, "PARAMETRO_INVALIDO", "max_edad_horas debe ser numérico")
+		return
+	}
+	forzar := r.URL.Query().Get("refresh") == "true"
+	data, meta, err := s.ruc.ObtenerFull(r.Context(), r.PathValue("ruc"), tenantDe(r), maxEdad, forzar)
 	if err != nil {
 		s.mapError(w, err, "NO_ENCONTRADO")
 		return

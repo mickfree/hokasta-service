@@ -327,6 +327,47 @@ func listaDeMapas(v any, clave string) []map[string]any {
 	return out
 }
 
+// proveedorAnexos es la capacidad opcional para traer solo anexos (endpoint /full).
+type proveedorAnexos interface {
+	ObtenerAnexos(ctx context.Context, ruc, razonSocial string) (*providers.ProviderData, error)
+}
+
+// ObtenerFull devuelve la ficha normal + establecimientos_anexos (sin el resto de extras).
+func (s *ContribuyenteService) ObtenerFull(ctx context.Context, ruc, tenant string,
+	maxEdad *time.Duration, forzar bool) (map[string]any, map[string]any, error) {
+	data, meta, err := s.Obtener(ctx, ruc, tenant, maxEdad, forzar)
+	if err != nil {
+		return nil, nil, err
+	}
+	razon, _ := data["razon_social"].(string)
+	seccion := map[string]any{"establecimientos": []any{}}
+	var ultimoError error
+	for _, prov := range s.registry.Contribuyentes() {
+		pa, ok := prov.(proveedorAnexos)
+		if !ok {
+			continue
+		}
+		res, perr := pa.ObtenerAnexos(ctx, ruc, razon)
+		if perr != nil {
+			ultimoError = perr
+			continue
+		}
+		if sec, ok := res.Data["establecimientos_anexos"].(map[string]any); ok {
+			seccion = sec
+			ultimoError = nil
+		}
+		break
+	}
+	if ultimoError != nil {
+		seccion["error"] = ultimoError.Error()
+	}
+	if anexos := listaDeMapas(seccion, "establecimientos"); len(anexos) > 0 {
+		_ = s.st.ReplaceAnexos(ctx, ruc, anexos)
+	}
+	data["establecimientos_anexos"] = seccion
+	return data, meta, nil
+}
+
 func (s *ContribuyenteService) ObtenerExtras(ctx context.Context, ruc, tenant string) (map[string]any, map[string]any, error) {
 	dataRUC, _, err := s.Obtener(ctx, ruc, tenant, nil, false)
 	if err != nil {

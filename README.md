@@ -20,6 +20,7 @@ Errores: `{"error": {"codigo": "...", "mensaje": "..."}}`
 | `GET /v1/proveedores` | Proveedores registrados y cadenas activas por capacidad |
 | `GET /v1/ruc/{ruc}` | Ficha RUC cache-first (Postgres → SUNAT si falta/venció). Query: `refresh=true`, `max_edad_horas=N` |
 | `POST /v1/ruc/{ruc}/refresh` | Fuerza reconsulta al proveedor y actualiza la BD |
+| `GET /v1/ruc/{ruc}/full` | Ficha normal + `establecimientos_anexos` (versión liviana de extras: 1 llamada extra a SUNAT) |
 | `GET /v1/ruc/{ruc}/extras` | Los 10 extras de la ficha bajo demanda: info. histórica, deuda coactiva, omisiones, trabajadores (12 períodos), actas probatorias, facturas físicas, Reactiva Perú, garantía COVID-19, representantes legales y establecimientos anexos |
 | `GET /v1/dni/{dni}` | RUCs vinculados a un DNI **solo si la persona tiene RUC** en SUNAT (sin RENIEC) |
 | `GET /v1/tc/sunat/{fecha}` | Tipo de cambio USD SUNAT (compra/venta) publicado en esa fecha (`YYYY-MM-DD`) |
@@ -32,6 +33,7 @@ Errores: `{"error": {"codigo": "...", "mensaje": "..."}}`
 
 ```bash
 curl http://localhost:8010/v1/ruc/20413815071
+curl http://localhost:8010/v1/ruc/20413815071/full
 curl "http://localhost:8010/v1/ruc/20413815071?max_edad_horas=720"
 curl -X POST http://localhost:8010/v1/ruc/20413815071/refresh
 curl http://localhost:8010/v1/dni/29641751
